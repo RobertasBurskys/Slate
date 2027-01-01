@@ -62,7 +62,8 @@ namespace Slate
         {
             string s=Symbol(symbol);
             ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;
-            var request=(HttpWebRequest)WebRequest.Create("https://biquote.io/api/"+s+"/ohlc?interval="+Interval(minutes)+"&limit=500");
+            int limit=minutes==1 || minutes==4 ? 1000 : 500;
+            var request=(HttpWebRequest)WebRequest.Create("https://biquote.io/api/"+s+"/ohlc?interval="+Interval(minutes)+"&limit="+limit);
             request.AutomaticDecompression=DecompressionMethods.GZip|DecompressionMethods.Deflate;
             request.Timeout=request.ReadWriteTimeout=9000;
             request.UserAgent="SlateCharts/1.0";

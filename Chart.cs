@@ -43,7 +43,7 @@ namespace Slate
         }
         void LayoutChart()
         {
-            top=T+(H>=540?90:76);
+            top=T+(H>=540 || ema!=null || sma!=null || showVwap?90:76);
             px=Math.Max(px,MinPx());
             offset=Math.Max(0,Math.Min(Math.Max(0,bars.Count-1-(P-L-Tail()-10)/px),offset));
             origin=P-Tail()-(bars.Count-1-offset)*px;
@@ -58,7 +58,7 @@ namespace Slate
                 if(sma!=null && !double.IsNaN(sma[i])){min=Math.Min(min,sma[i]);max=Math.Max(max,sma[i]);}
                 if(vwap!=null && !double.IsNaN(vwap[i])){min=Math.Min(min,vwap[i]);max=Math.Max(max,vwap[i]);}
             }
-            volumeH=showVolume && maxV>0?Math.Min(106,(PB-top)/5):0;
+            volumeH=showVolume && maxV>0?Math.Max(0,Math.Min(106,(PB-top)/5)):0;
             baseY=PB-volumeH-10;
             if (!manualScale)
             {
@@ -144,7 +144,7 @@ namespace Slate
                 }
                 var clip=g.Save();g.SetClip(new Rectangle(L,PB+1,P-L,XB-PB-2));
                 Plot(rsi,Purple,true,false);g.Restore(clip);
-                Label("RSI 14    "+(double.IsNaN(rsi[current])?"—":rsi[current].ToString("0.00")),L+18,PB+15,Purple,12,true);
+                Label("RSI 14    "+(double.IsNaN(rsi[current])?"—":rsi[current].ToString("0.00")),L+18,PB+(XB-PB<90?10:15),Purple,12,true);
             }
             if(hover)
             {
@@ -163,47 +163,52 @@ namespace Slate
         {
             Box(P+1,y-11,R-P-5,22,4,bg);Label(s,(P+R)/2-1,y-1,fg,12,true,-1,R-P-9);
         }
+        static readonly int[] TimeSteps={1,5,10,15,30,60,120,240,360,720};
         void Times()
         {
             int previous=L-25;
-            string lastKey="";
             int span=last-first;
+            bool days=frame<1440 && span*frame<60*24*42;
+            bool hours=days && span*frame<=60*36;
+            bool weeks=span<66 && frame>=1440;
+            int stride=1;
+            if(hours)foreach(int n in TimeSteps)
+            {
+                stride=n;if(n*px/frame>74)break;
+            }
+            // Compare numeric buckets for every bar, formatting only the labels that fit.
+            long lastKey=-1;
             for(int i=first;i<=last;i++)
             {
                 DateTime dt=Store.Date(bars[i].Time);int x=X(i);
-                string key=dt.ToString("yyyyMM"); string label=dt.ToString("MMM");
-                if(frame<1440 && span*frame<60*24*42)
+                long key;
+                if(hours)key=dt.Ticks/(stride*TimeSpan.TicksPerMinute);
+                else if(days)key=dt.Ticks/TimeSpan.TicksPerDay;
+                else
                 {
-                    key=dt.ToString("yyyyMMdd");label=dt.ToString("dd MMM");
-                    if(span*frame<=60*36)
-                    {
-                        int minutes=dt.Hour*60+dt.Minute;
-                        int stride=1;
-                        foreach(int n in new[]{1,5,10,15,30,60,120,240,360,720})
-                        {
-                            stride=n;if(n*px/frame>74)break;
-                        }
-                        key+=" "+minutes/stride;label=dt.ToString("HH:mm");
-                    }
+                    key=dt.Year*12+dt.Month;
+                    if(weeks)key=key*5+dt.Day/7;
                 }
-                else if (span<66 && frame>=1440)
-                {
-                    key+="-"+dt.Day/7;label=dt.ToString("dd MMM");
-                }
-                else if(dt.Month==1) label=dt.ToString("yyyy");
                 if(key!=lastKey && x>previous+67 && x<P-26)
                 {
+                    string label=dt.ToString(hours?"HH:mm":days || weeks?"dd MMM":dt.Month==1?"yyyy":"MMM");
                     if(grid) Rect(x,top,1,XB-top,Grid);
                     Label(label,x,XB+14,Muted,12,false,-1);previous=x;
                 }
                 lastKey=key;
             }
         }
-        int RY(double v){return (int)Math.Round(PB+(XB-PB)*(1-v/100));}
+        int RY(double v)
+        {
+            int start=PB+(XB-PB<90?19:0);
+            return (int)Math.Round(start+(XB-start)*(1-v/100));
+        }
         void Plot(double[] series,int color,bool indicator,bool fill)
         {
             using(Pen pen=new Pen(C(color),fill?2.0f:1.55f))
+            using(var wash=fill?new LinearGradientBrush(new Point(0,top),new Point(0,baseY+2),Color.FromArgb(55,C(color)),Color.FromArgb(0,C(color))):null)
             {
+                PointF[] quad=fill?new PointF[4]:null;
                 int prior=-1;
                 PointF prev=new PointF();
                 for(int i=Math.Max(0,first-1);i<=last;i++)
@@ -215,8 +220,9 @@ namespace Slate
                     {
                         if(fill && now.X>prev.X)
                         {
-                            using (var wash=new LinearGradientBrush(new Point(0,top),new Point(0,baseY+2),Color.FromArgb(55,C(color)),Color.FromArgb(0,C(color))))
-                            g.FillPolygon(wash,new[]{prev,now,new PointF(now.X,baseY),new PointF(prev.X,baseY)});
+                            quad[0]=prev;quad[1]=now;
+                            quad[2]=new PointF(now.X,baseY);quad[3]=new PointF(prev.X,baseY);
+                            g.FillPolygon(wash,quad);
                         }
                         g.DrawLine(pen,prev,now);
                     }
@@ -270,12 +276,16 @@ namespace Slate
                 x+=Label(s,x,y,col,13,true)+13;
             }
             if(x+Measure(delta,13,true)<R-12)Label(delta,x,y,diff>=0?Up:Down,13,true);
-            if(H>=540)
+            if(ema!=null || sma!=null || showVwap)
             {
                 x=L+18; y+=23;
                 if(ema!=null)Legend(ref x,y,"EMA 20",ema[i],0x91A5FD);
                 if(sma!=null)Legend(ref x,y,"SMA 50",sma[i],Gold);
-                if(vwap!=null)Legend(ref x,y,"VWAP",vwap[i],Cyan);
+                if(vwap!=null)
+                {
+                    bool partial=bars[0].Time%86400!=0 && bars[0].Time/86400==b.Time/86400;
+                    Legend(ref x,y,partial?"VWAP (partial)":"VWAP",vwap[i],Cyan);
+                }
                 if(showVwap && vwap==null && x+152<R)Label("VWAP needs intraday data",x,y,Dim,11);
             }
             if(volumeH>0)

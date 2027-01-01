@@ -3,4 +3,10 @@ bin/
 *.suo
 *.pdb
 *.exe
+.vs/
+obj/
+__pycache__/
+preferences.txt
+.env
+.env.*
 

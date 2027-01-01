@@ -1,8 +1,8 @@
-SLATE   /   Desktop charts                                      1.0
+SLATE   /   Desktop charts                                    1.1.0
 
 GET STARTED
 
-Extract the ZIP and double-click Slate.exe. The app is for Windows 10/11
+Open bin and double-click Slate.exe. The app is for Windows 10/11
 with .NET Framework 4.8. No installer, browser, sign-in or API key is
 required. The executable is unsigned. It runs as the current user.
 
@@ -16,6 +16,30 @@ Hover over a row and click its x to remove it. Use the ellipsis menu to
 toggle streaming or inspect connection status. F5 requests fresh history.
 Minimising disconnects the stream and pauses automatic history refreshes.
 Restoring subscribes again. Closing saves your symbol and preferences.
+
+WATCHLIST
+
+Use the folder with a + beside Watchlist to create a category. Use the +
+beside a category to add a symbol or move one there. Drag rows to change
+their order or move them between categories. Right-click a symbol for a
+list of destinations. Each symbol has one place in the watchlist.
+
+Drag category headings to rearrange them. Click a heading to fold or
+expand it. Its three-dot menu lets you rename or delete the category.
+Deleting a category keeps the symbols. Slate remembers the layout.
+Press W to show or hide the list, including on narrow windows.
+
+PRICE ONLY
+
+Choose Price only on the toolbar or press P. The current instrument's
+price stays above other windows and continues updating. Drag the number
+to position it. Double-click it or press P or Esc with Slate focused to
+return to the chart. Slate remembers where you put the small window.
+
+Green and red show the last price direction. Amber means there is no
+recent streaming update. Hover to check the symbol and status. A dash
+means no quote is available, including sample charts and local files.
+Provider delays and market hours apply in both views.
 
 PRICE SOURCES
 
@@ -78,14 +102,16 @@ Two clicks            Set the endpoints of a line or measurement
 Esc / right-click     Cancel a drawing or close a menu
 Ctrl+Z                Undo a drawing
 F / W                 Focus mode / toggle watchlist
+P                     Switch between chart and floating price
 F1                    Shortcuts
 
 Intervals include 1m, 4m, 5m, 15m, 30m, 1h, 4h and daily. Four-minute
 bars are built from one-minute data. Some feeds offer only a short history.
 Range buttons fit the chosen period within available bars. All labels
 are in UTC. EMA 20, SMA 50 and RSI 14 use closing prices. Daily VWAP
-starts at midnight UTC and needs intraday volume. The first day may be
-partial. On biquote it is tick-weighted, not exchange-volume weighted.
+resets at midnight UTC and needs intraday volume. A "VWAP (partial)"
+label means the first loaded day starts after midnight. The calculation
+only includes loaded bars. On biquote the weights are tick counts.
 
 LOCAL DATA
 

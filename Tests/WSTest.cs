@@ -90,6 +90,10 @@ namespace Slate {
             Check(Decode(Update.Replace("ohlc","ticker"))==Kind.Other && rows.Count==0,"other stream");
             Check(Decode(Update.Replace("0.014","1.4e-2"))==Kind.Update,"exponent");
             Check(Decode(Update.Insert(1,Q("'event_time':'2026-01-01T00:00:23.001Z',")))==Kind.Update && stamp==1767225623,"event time");
+            var nano=Update.Replace(".000000Z",".000000000Z");
+            Check(Decode(nano)==Kind.Update && rows[0].Time==1767225600,"Kraken nanosecond interval start");
+            Check(Decode(nano.Insert(1,Q("'event_time':'2026-01-01T00:00:23.999999999Z',")))==Kind.Update && stamp==1767225623,"nanoseconds truncate without rollover");
+            Check(Decode(nano.Replace(".000000000Z",".00000000xZ"))==Kind.Other,"invalid subsecond digits");
             bool invalid=false;
             try { Decode(Update+"!"); } catch(InvalidDataException) {invalid=true;}
             Check(invalid,"trailing data");
@@ -103,36 +107,37 @@ namespace Slate {
             ClientWebSocket.Incoming.Enqueue("CLOSE");
             ClientWebSocket.Incoming.Enqueue(Ack);
             ClientWebSocket.Incoming.Enqueue(Update);
-            int tickCount=0,streaming=0,connecting=0,reconnecting=0,published=0;
+            int tickCount=0,subscribed=0,connecting=0,reconnecting=0,published=0;
             long last=0;
             int ui=Thread.CurrentThread.ManagedThreadId,wrongThread=0;
             var complete=new ManualResetEvent(false);
             var timer=System.Diagnostics.Stopwatch.StartNew();
-            var live=new KrakenLive("BTC-USD",4, bar=>{
+            var live=new KrakenLive("BTC-USD",4, (bar,time)=>{
                 if(Thread.CurrentThread.ManagedThreadId==ui)wrongThread++;
+                if(time>0){last=time;tickCount++;}
                 if(++published==4)complete.Set();
             },state=>{
-                if(state=="Streaming")streaming++;
+                if(state=="Subscribed")subscribed++;
                 if(state=="Connecting")connecting++;
                 if(state=="Reconnecting")reconnecting++;
-            },time=>{last=time;tickCount++;});
+            });
             Check(complete.WaitOne(9000),"timeout");
             Check(timer.ElapsedMilliseconds>=4900&&timer.ElapsedMilliseconds<8500,"retry delay");
-            Check(wrongThread==0 && streaming==2 && connecting==1 && reconnecting==1,"state/worker");
+            Check(wrongThread==0 && subscribed==2 && connecting==1 && reconnecting==1,"state/worker");
             Check(ClientWebSocket.Sent==Q("{'method':'subscribe','params':{'channel':'ohlc','symbol':['BTC/USD'],'interval':1,'snapshot':true}}"),"subscribe payload");
             Check(tickCount==2 && Math.Abs(last-DateTimeOffset.UtcNow.ToUnixTimeSeconds())<3,"receipt timestamp");
             live.Dispose(); live.Dispose();
             Check(SpinWait.SpinUntil(()=>ClientWebSocket.Disposed==2,2000),"dispose");
             ClientWebSocket.Incoming.Enqueue(Reject);
             string error="";
-            var denied=new KrakenLive("ETH-USD",60,bar=>{},state=>{error=state;});
+            var denied=new KrakenLive("ETH-USD",60,(bar,time)=>{},state=>{error=state;});
             Check(SpinWait.SpinUntil(()=>ClientWebSocket.Disposed==3,2000) && error=="Stream unavailable","reject state");
             denied.Dispose();
-            for(int j=0;j<150;j++){var app=new KrakenLive("SOL-USD",5,bar=>{},s=>{});app.Dispose();}
+            for(int j=0;j<150;j++){var app=new KrakenLive("SOL-USD",5,(bar,time)=>{},s=>{});app.Dispose();}
             Check(SpinWait.SpinUntil(()=>ClientWebSocket.Disposed==ClientWebSocket.Connected,2000),"rapid disposal");
 #else
             var wake=new ManualResetEvent(false);
-            using(var live=new KrakenLive("BTC-USD",1,bar=>Console.WriteLine("Received candle"),state=>{Console.WriteLine(state);if(state!="Connecting")wake.Set();})){
+            using(var live=new KrakenLive("BTC-USD",1,(bar,time)=>Console.WriteLine("Received candle"),state=>{Console.WriteLine(state);if(state!="Connecting")wake.Set();})){
                 wake.WaitOne(15000);
             }
 #endif

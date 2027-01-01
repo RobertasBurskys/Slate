@@ -19,7 +19,7 @@ namespace Slate
             using(Graphics surface=Graphics.FromImage(bm))
             {
                 OnPaint(new PaintEventArgs(surface,ClientRectangle));
-                if(path!=null)bm.Save(Path.Combine("bin",path+".png"),System.Drawing.Imaging.ImageFormat.Png);
+                if(path!=null)bm.Save(Path.Combine("bin","Tests",path+".png"),System.Drawing.Imaging.ImageFormat.Png);
             }
             renders++;
         }
@@ -68,8 +68,37 @@ namespace Slate
             for(int i=0;i<4;i++) inbox.Candle(new Bar(t+i*60,100+i,101+i,99+i,100+i,2));
             FlushStream();
             Assert(bars.Count==1 && bars[0].Volume==8 && bars[0].Close==103 && activity==0,"four-minute snapshot");
-            inbox.Candle(new Bar(t+180,103,106,102,105,4));inbox.Activity(Now);FlushStream();
+            inbox.Candle(new Bar(t+180,103,106,102,105,4),Now);FlushStream();
             Assert(bars.Count==1 && bars[0].Volume==10 && bars[0].High==106 && Recent,"Cumulative update");
+            var older=new List<Bar>();
+            for(int i=0;i<4;i++)older.Add(new Bar(t+i*60,100+i,101+i,99+i,100+i,2));
+            InstallHistory(older);
+            Assert(bars.Count==1 && bars[0].Close==105 && bars[0].Volume==10,"Older REST response cannot undo a 4m trade");
+            inbox.Candle(new Bar(t+240,105,107,105,107,3)); FlushStream();
+            InstallHistory(new List<Bar>(older));
+            Assert(bars.Count==2 && bars[1].Close==107 && bars[0].Volume==10,"4m tail survives history lag");
+            inbox.State("Reconnecting"); FlushStream();
+            inbox.State("Subscribed"); FlushStream();
+            Assert(!Recent && activity==0,"Resubscription requires fresh market data");
+            inbox.Candle(new Bar(t+240,105,105,105,105,1),Now); FlushStream();
+            Assert(!Recent && bars[1].Close==107,"Stale candle cannot trigger a new live badge");
+            inbox.Candle(new Bar(t+240,105,108,105,108,4),Now);
+            inbox.State("Reconnecting"); inbox.State("Subscribed"); FlushStream();
+            Assert(!Recent && bars[1].Close==108,"Final candle from the prior connection is historical");
+            inbox.Candle(new Bar(t+240,105,109,105,109,5),Now); FlushStream();
+            Assert(Recent && bars[1].Close==109,"Accepted update restores live status");
+            var active=inbox;
+            offset=4; ActionFor("frame:4");
+            Assert(inbox==active && offset==4,"Selecting the same frame preserves subscription and pan");
+            StopStream();
+            frame=5; Apply(new List<Bar>(),true);
+            inbox=new LiveInbox(delegate{});
+            inbox.State("Subscribed");
+            inbox.Candle(new Bar(t,101,109,100,108,7),Now); FlushStream();
+            InstallHistory(new List<Bar>{new Bar(t,101,103,100,102,2)});
+            Assert(bars[0].Close==108 && bars[0].Volume==7,"Older REST response cannot undo a 5m trade");
+            InstallHistory(new List<Bar>{new Bar(t,101,111,100,110,12)});
+            Assert(bars[0].Close==110 && bars[0].Volume==12,"Newer history advances an open candle");
             StopStream();
             frame=1440;market=Market.Find("AAPL");source=market.Provider;chartKey=market.Code;
             Apply(Store.Example(),true);inbox=new LiveInbox(delegate{});
@@ -93,6 +122,9 @@ namespace Slate
             TestClick("indicators");Render("indicators",1200,690);
             TestClick("rsi");TestClick("sma");TestClick("dismiss");Render("rsi",1200,690);
             Assert(showRsi && showSma,"indicator menu");
+            Render("compact-rsi",704,455);
+            Assert(XB-PB>=55 && baseY-top>=100,"Compact layout keeps price and RSI visible");
+            Render(null,1200,690);
             TestClick("trend");mouse=new Point(320,283);AddPoint();mouse=new Point(611,218);AddPoint();
             Assert(marks.Count==1 && marks[0].Type=="trend","Trend line");
             TestClick("horizontal");mouse=new Point(467,364);AddPoint();Assert(marks.Count==2,"Level");
@@ -159,6 +191,10 @@ namespace Slate
             Application.SetCompatibleTextRenderingDefault(false);Thread.CurrentThread.CurrentCulture=CultureInfo.InvariantCulture;
             Store.Folder=Path.Combine(Path.GetTempPath(),"SlateTest-"+Guid.NewGuid().ToString("N"));
             using (var d=new Desk(null))d.Suite();
+            Store.Folder=Path.Combine(Path.GetTempPath(),"SlateWatch-"+Guid.NewGuid().ToString("N"));
+            using (var d=new Desk(null))d.WatchSuite();
+            Store.Folder=Path.Combine(Path.GetTempPath(),"SlatePrice-"+Guid.NewGuid().ToString("N"));
+            using (var d=new Desk(null))d.PriceWindowSuite();
         }
     }
     class Smoke {[STAThread] public static void Main(){Desk.TestRun();}}

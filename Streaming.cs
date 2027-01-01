@@ -12,11 +12,13 @@ namespace Slate
         {
             public Bar Candle;
             public bool Price;
+            public long Activity;
         }
         internal sealed class Batch
         {
             public string State;
-            public long Activity;
+            // Quotes before a reconnect may still update history, never the live badge.
+            public int ResetAt=-1;
             public readonly List<Update> Rows=new List<Update>(4);
         }
         readonly object gate=new object();
@@ -28,7 +30,7 @@ namespace Slate
         internal void Start(Market m,int minutes)
         {
             if(m.IsBiquote)socket=new Biquote(m.Symbol,Tick,State);
-            else if(m.Provider=="Kraken")socket=new KrakenLive(m.Code,minutes,Candle,State,Activity);
+            else if(m.Provider=="Kraken")socket=new KrakenLive(m.Code,minutes,Candle,State);
             else socket=new YahooLive(m.Code,Tick,State);
         }
         void Offer(string state,long t,Bar bar,bool price)
@@ -40,18 +42,21 @@ namespace Slate
                 notify=waiting==null;
                 if(notify)waiting=new Batch();
                 if(state!=null)waiting.State=state;
-                if(t>0)waiting.Activity=Math.Max(waiting.Activity,t);
+                if(state=="Reconnecting")waiting.ResetAt=waiting.Rows.Count;
                 if(bar.Time>0)
                 {
-                    if(waiting.Rows.Count>=2048)waiting.Rows.RemoveRange(0,1024);
-                    waiting.Rows.Add(new Update{Candle=bar,Price=price});
+                    if(waiting.Rows.Count>=2048)
+                    {
+                        waiting.Rows.RemoveRange(0,1024);
+                        if(waiting.ResetAt>=0)waiting.ResetAt=Math.Max(0,waiting.ResetAt-1024);
+                    }
+                    waiting.Rows.Add(new Update{Candle=bar,Price=price,Activity=t});
                 }
             }
             if(notify)wake();
         }
         internal void State(string message){Offer(message,0,new Bar(),false);}
-        internal void Activity(long t){Offer(null,t,new Bar(),false);}
-        internal void Candle(Bar b){Offer(null,0,b,false);}
+        internal void Candle(Bar b,long received=0){Offer(null,received,b,false);}
         internal void Tick(long t,double price,long size)
         {
             if(t<=0 || t>32503680000L || !(price>0 && price<1e14))return;
@@ -71,8 +76,8 @@ namespace Slate
         long activity,lastPrice;
         DateTime lastPush;
         readonly Timer flush=new Timer{Interval=16};
-        readonly List<Bar> minutes4=new List<Bar>(725);
-        readonly List<LiveInbox.Update> duringLoad=new List<LiveInbox.Update>();
+        List<Bar> minutes4=new List<Bar>(725);
+        bool showedRecent;
         bool Started, stream=true;
         bool Four {get{return frame==4 && source=="Kraken";}}
         static long Now {get{return (long)(DateTime.UtcNow-Store.Epoch).TotalSeconds;}}
@@ -82,7 +87,7 @@ namespace Slate
             flush.Stop();
             if(inbox!=null){var old=inbox;inbox=null;old.Dispose();}
             activity=lastPrice=0;state="";lastPush=DateTime.MinValue;
-            duringLoad.Clear();minutes4.Clear();
+            showedRecent=false;
         }
         void StartStream()
         {
@@ -100,21 +105,15 @@ namespace Slate
             if(inbox==null)return;
             var batch=inbox.Drain();
             if(batch==null)return;
+            if(batch.ResetAt>=0)
+            {
+                activity=0;lastPush=DateTime.MinValue;
+            }
             if(batch.State!=null)
             {
-                if(state=="Reconnecting" && (batch.State=="Subscribed" || batch.State=="Streaming") && !loading)
+                if((state=="Reconnecting" || batch.ResetAt>=0) && (batch.State=="Subscribed" || batch.State=="Streaming") && !loading)
                     next=DateTime.UtcNow;
                 state=batch.State;
-            }
-            if(batch.Activity>0)
-            {
-                activity=Math.Max(activity,batch.Activity);lastPush=DateTime.UtcNow;
-                if(state=="Subscribed")state="Streaming";
-            }
-            if(loading)
-            {
-                if(duringLoad.Count+batch.Rows.Count>4096)duringLoad.Clear();
-                duringLoad.AddRange(batch.Rows);
             }
             if(batch.Rows.Count==0){Invalidate();return;}
             if(example)
@@ -122,7 +121,7 @@ namespace Slate
                 example=false;chartKey=market.Code;ResetInteraction();bars=new List<Bar>();Home();
             }
             long oldLast=bars.Count==0?0:bars[bars.Count-1].Time;
-            bool changed=MergeUpdates(batch.Rows);
+            bool changed=MergeUpdates(batch);
             if (changed)
             {
                 if(activity>0)cached=false;
@@ -132,6 +131,7 @@ namespace Slate
                     if(n>=0)offset+=bars.Count-1-n;
                 }
                 if(oldLast==0)Apply(bars,true);
+                else if(priceMode)Invalidate();
                 else if(bars.Count>1 && oldLast==bars[bars.Count-1].Time && batch.Rows[0].Candle.Time>=oldLast && ema!=null && ema.Length==bars.Count &&
                     !showRsi && !showVwap && !showSma && bars.Count>20)
                 {
@@ -143,16 +143,19 @@ namespace Slate
             }
             else Invalidate();
         }
-        static bool Upsert(List<Bar> series,Bar b,int limit)
+        static bool Upsert(List<Bar> series,Bar b,int limit,bool cumulative=false)
         {
             int i=series.Count-1;
             if(i>=0 && b.Time<series[i].Time)
             {
-                int index=series.FindLastIndex(t=>t.Time==b.Time);
-                if(index>=0){series[index]=b;return true;}
-                return false;
+                i=series.FindLastIndex(t=>t.Time==b.Time);
+                if(i<0)return false;
             }
-            if(i>=0 && series[i].Time==b.Time)series[i]=b;
+            if(i>=0 && series[i].Time==b.Time)
+            {
+                if(cumulative && b.Volume<series[i].Volume)return false;
+                series[i]=b;
+            }
             else {series.Add(b);if(series.Count>limit)series.RemoveAt(0);}
             return true;
         }
@@ -172,24 +175,35 @@ namespace Slate
             }
             return result;
         }
-        bool MergeUpdates(List<LiveInbox.Update> rows)
+        bool MergeUpdates(LiveInbox.Batch batch)
         {
             bool changed=false;
-            foreach(var u in rows)
+            var series=Four?minutes4:bars;
+            long latest=0;
+            for(int i=0;i<batch.Rows.Count;i++)
             {
+                var u=batch.Rows[i];
                 Bar b=u.Candle;
                 if(u.Price)
                 {
-                    if(b.Time<lastPrice)continue;
-                    if(AddPrice(b)){lastPrice=b.Time;changed=true;}
+                    if(b.Time<lastPrice || !AddPrice(b))continue;
+                    lastPrice=b.Time;
                 }
-                else changed|=Upsert(Four?minutes4:bars,b,721);
+                else if(!Upsert(series,b,721,true))continue;
+                changed=true;
+                if(i>=batch.ResetAt && b.Time>=series[series.Count-1].Time)
+                    latest=Math.Max(latest,u.Activity);
+            }
+            if(latest>0)
+            {
+                activity=latest;lastPush=DateTime.UtcNow;
+                if(state=="Subscribed")state="Streaming";
             }
             if(changed && Four)
             {
                 var rolled=RollFour(minutes4);
                 if(bars.Count==0 || minutes4.Count>100)bars=rolled;
-                else foreach(Bar item in rolled)Upsert(bars,item,182);
+                else foreach(Bar item in rolled)Upsert(bars,item,182,true);
             }
             return changed;
         }
@@ -225,16 +239,38 @@ namespace Slate
             else Upsert(bars,new Bar(time,b.Open,b.High,b.Low,b.Close,volume),2048);
             return true;
         }
+        // Kraken sends cumulative volume. Merge once per interval, at source resolution,
+        // so a slow response cannot replace a newer trade or double-count a snapshot.
+        static void ReconcileKraken(List<Bar> data,List<Bar> live)
+        {
+            if(data.Count==0 || live.Count==0)return;
+            int i=data.Count-1,j=live.Count-1;
+            while(j>=0 && live[j].Time>data[i].Time)j--;
+            int tail=j+1;
+            while(i>=0 && j>=0)
+            {
+                if(data[i].Time>live[j].Time){i--;continue;}
+                if(data[i].Time<live[j].Time){j--;continue;}
+                if(live[j].Volume>data[i].Volume)data[i]=live[j];
+                i--;j--;
+            }
+            for(int k=tail;k<live.Count;k++)data.Add(live[k]);
+            if(data.Count>721)data.RemoveRange(0,data.Count-721);
+        }
         void InstallHistory(List<Bar> data)
         {
             bool reset=example || bars.Count==0;
             if(reset)ResetInteraction();
             chartKey=market.Code;cached=example=false;received=DateTime.UtcNow;
             var old=bars;long oldStamp=old.Count>0?old[old.Count-1].Time:0;
-            if(Four){minutes4.Clear();minutes4.AddRange(data);data=RollFour(minutes4);}
+            if(source=="Kraken")
+            {
+                ReconcileKraken(data,Four?minutes4:old);
+                if(Four){minutes4=data;data=RollFour(minutes4);}
+            }
             bars=data;
             // A delayed history response must not undo a newer quote.
-            if(!reset && activity>0 && !Four && old.Count>0 && bars.Count>0)
+            if(!reset && lastPrice>0 && source!="Kraken" && old.Count>0 && bars.Count>0)
             {
                 int i=bars.Count-1;Bar current=bars[i];
                 int start=old.FindLastIndex(b=>b.Time<=current.Time);
@@ -243,17 +279,7 @@ namespace Slate
                     Bar live=old[start];
                     bars[i]=new Bar(current.Time,current.Open,Math.Max(live.High,current.High),Math.Min(live.Low,current.Low),live.Close,current.Volume);
                 }
-                for(int n=Math.Max(0,start+1);n<old.Count;n++)Upsert(bars,old[n],source=="Kraken"?721:2048);
-            }
-            if(duringLoad.Count>0)
-            {
-                // The old list already includes all price ticks, but a new REST seed can
-                // need a crypto OHLC replacement or the initial ticks over a sample.
-                if(source=="Kraken" || reset)
-                {
-                    lastPrice=0;MergeUpdates(duringLoad);
-                }
-                duringLoad.Clear();
+                for(int n=Math.Max(0,start+1);n<old.Count;n++)Upsert(bars,old[n],2048);
             }
             if(!reset && offset>0 && oldStamp!=0)
             {
@@ -266,9 +292,10 @@ namespace Slate
         void Maintain()
         {
             if(WindowState==FormWindowState.Minimized || localFile!=null)return;
-            if(activity>0 && popup=="")
+            if(priceMode)PriceRefresh();
+            else if(activity>0 && popup=="")
             {
-                if(Math.Abs(Now-activity)>20 && Math.Abs(Now-activity)<=22)Invalidate();
+                if(showedRecent!=Recent)Invalidate();
                 else Invalidate(new System.Drawing.Rectangle(0,Px(B),ClientSize.Width,Px(foot)));
             }
             var now=DateTime.UtcNow;

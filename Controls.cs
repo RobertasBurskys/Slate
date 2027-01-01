@@ -97,32 +97,35 @@ namespace Slate
             }
             pending=null;tool="cross";Invalidate();
         }
-        void Search(bool add)
+        void Search(bool add,WatchGroup target=null)
         {
-            addMode=add;ShowMenu("search",0,0);
+            addMode=add;addGroup=target;ShowMenu("search",0,0);
         }
         void SelectResult(Market m)
         {
             if(m==null)return;
             if(addMode)
             {
-                if(!Pinned(m))Pin(m);
+                AddToGroup(m,addGroup);
                 showWatch=true;focusMode=false;CloseMenu();
-                if(W<890)Choose(m,savedFrame);
             }
-            else Choose(m,savedFrame);
+            else {watchDrawer=false;Choose(m,savedFrame);}
         }
         void ActionFor(string id)
         {
             if(id=="" || id=="noop")return;
             if(id=="dismiss"){CloseMenu();return;}
+            if(WatchAction(id))return;
             int sep=id.IndexOf(':');
             if(sep>0)
             {
                 string arg=id.Substring(sep+1);
                 switch(id.Substring(0,sep))
                 {
-                    case "frame":Choose(market,int.Parse(arg));return;
+                    case "frame":
+                        int requested=int.Parse(arg);
+                        if(requested==frame)CloseMenu();else Choose(market,requested);
+                        return;
                     case "pick":Choose(Market.Find(arg),savedFrame);return;
                     case "unpin":Pin(Market.Find(arg));return;
                     case "find":SelectResult(Market.Find(arg));return;
@@ -156,8 +159,10 @@ namespace Slate
                     stream=!stream;StopStream();
                     if(stream && localFile==null){StartStream();if(!loading)Fetch();}
                     Save();break;
-                case "focus":focusMode=!focusMode;break;
-                case "side":if(W<890){Search(false);return;} if(focusMode){focusMode=false;showWatch=true;} else showWatch=!showWatch;break;
+                case "focus":watchDrawer=false;focusMode=!focusMode;break;
+                case "mini":watchDrawer=false;TogglePriceMode();break;
+                case "close-watch":watchDrawer=false;break;
+                case "side":if(W<890){watchDrawer=!watchDrawer;break;} if(focusMode){focusMode=false;showWatch=true;} else showWatch=!showWatch;break;
                 case "search":Search(false);break;
                 case "add":Search(true);break;
                 case "style":lineMode=!lineMode;break;
@@ -184,9 +189,11 @@ namespace Slate
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
+            if(priceMode){PriceMove(e);return;}
             Point point=Local(e);
             if(mouse==point)return;
             mouse=point;
+            if(heldGroup!=null){MoveWatch();return;}
             if(drag=="pan")
             {
                 offset=initialOffset+(mouse.X-down.X)/px;
@@ -210,13 +217,25 @@ namespace Slate
             if(hint!=hit.Tip){hint=hit.Tip;tips.SetToolTip(this,hint);}
             Invalidate();
         }
-        protected override void OnMouseLeave(EventArgs e){base.OnMouseLeave(e);mouse=new Point(-50,-50);Invalidate();}
+        protected override void OnMouseLeave(EventArgs e){base.OnMouseLeave(e);if(heldGroup==null)mouse=new Point(-50,-50);Invalidate();}
         protected override void OnMouseDown(MouseEventArgs e)
         {
-            base.OnMouseDown(e);mouse=Local(e);
-            if(e.Button==MouseButtons.Right){CloseMenu();ResetInteraction();return;}
-            if(e.Button!=MouseButtons.Left)return;
+            base.OnMouseDown(e);
+            if(priceMode){PriceDown(e);return;}
+            mouse=Local(e);
             var h=FindHit(mouse);
+            if(e.Button==MouseButtons.Right)
+            {
+                if(heldGroup!=null){CancelWatch();return;}
+                if(popup=="" && (h.Id.StartsWith("pick:") || h.Id.StartsWith("unpin:")))
+                {
+                    MoveMenu(Market.Find(h.Id.Substring(h.Id.IndexOf(':')+1)));return;
+                }
+                if(popup=="" && h.Id.StartsWith("group:")){WatchAction("group-more:"+h.Id.Substring(6));return;}
+                CloseMenu();ResetInteraction();return;
+            }
+            if(e.Button!=MouseButtons.Left)return;
+            if(popup=="" && BeginWatch(h.Id))return;
             if(h.Id!=""){ActionFor(h.Id);return;}
             if(popup!=""){CloseMenu();return;}
             if(bars.Count==0 || mouse.Y<top-5 || mouse.Y>=PB || mouse.X<L || mouse.X>=R)return;
@@ -228,29 +247,45 @@ namespace Slate
         }
         protected override void OnMouseUp(MouseEventArgs e)
         {
-            base.OnMouseUp(e);drag="";Capture=false;Invalidate();
+            base.OnMouseUp(e);
+            if(priceMode){PriceUp(e);return;}
+            if(heldGroup!=null && e.Button==MouseButtons.Left){mouse=Local(e);FinishWatch();return;}
+            drag="";Capture=false;Invalidate();
         }
         protected override void OnMouseCaptureChanged(EventArgs e)
         {
-            base.OnMouseCaptureChanged(e);if(!Capture)drag="";
+            base.OnMouseCaptureChanged(e);
+            if(!Capture){drag="";if(heldGroup!=null)CancelWatch();}
         }
         protected override void OnMouseWheel(MouseEventArgs e)
         {
+            if(priceMode)return;
             mouse=Local(e);
+            if(popup=="move"){ScrollMove(-Math.Sign(e.Delta));return;}
             if(popup=="search"){resultIndex-=Math.Sign(e.Delta);Results();Invalidate();return;}
             if(popup!="")return;
-            if(mouse.X>=R){watchScroll-=e.Delta/2;Invalidate();return;}
+            if((side>0 || watchDrawer) && mouse.X>=watchLeft){watchScroll-=e.Delta/2;Invalidate();return;}
+            if(watchDrawer)return;
             if(mouse.Y>T && mouse.Y<B && mouse.X>=L)Zoom(Math.Pow(1.19,e.Delta/120.0),mouse.X);
         }
         protected override bool ProcessCmdKey(ref Message m,Keys k)
         {
+            if(priceMode)return PriceKey(k) || base.ProcessCmdKey(ref m,k);
+            if(heldGroup!=null){if(k==Keys.Escape)CancelWatch();return true;}
             if(k==Keys.Escape)
             {
                 if(popup!="")CloseMenu();
+                else if(watchDrawer){watchDrawer=false;Invalidate();}
                 else if(tool!="cross" || measurement!=null)ResetInteraction();
                 else {focusMode=false;Invalidate();}
                 return true;
             }
+            if(popup=="group-edit")
+            {
+                if(k==Keys.Enter){ConfirmGroup();return true;}
+                return base.ProcessCmdKey(ref m,k);
+            }
+            if(popup=="move" && (k==Keys.Up || k==Keys.Down)){ScrollMove(k==Keys.Up?-1:1);return true;}
             if(popup=="search")
             {
                 if(k==Keys.Down || k==Keys.Up){resultIndex+=k==Keys.Down?1:-1;Results();Invalidate();return true;}
@@ -268,6 +303,7 @@ namespace Slate
                 case Keys.End:ActionFor("latest");break;
                 case Keys.I:ActionFor("indicators");break;
                 case Keys.W:ActionFor("side");break;
+                case Keys.P:ActionFor("mini");break;
                 case Keys.F:ActionFor("focus");break;
                 case Keys.C:ActionFor("style");break;
                 case Keys.H:ActionFor("horizontal");break;

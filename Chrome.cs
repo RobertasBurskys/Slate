@@ -11,7 +11,7 @@ namespace Slate
     {
         string popup="";
         bool drawingPopup,addMode;
-        int resultIndex,watchScroll,watchMax;
+        int resultIndex;
         Point anchor;
         int[] intervals;
         readonly List<Market> options=new List<Market>();
@@ -49,12 +49,17 @@ namespace Slate
             }
             x+=10; Rect(x,14,1,26,Border);x+=27;
             Button("style",x,27,lineMode?"Show candlesticks   C":"Show line chart   C",false,lineMode?"line":"candles");x+=24;
-            int iw=W-x>260?111:35;
+            int iw=W-x>290?111:35;
             bool hot=Target("indicators",x,10,iw,34,"Indicators   I");
             if(hot || popup=="indicators")Box(x,11,iw,32,6,Hover);
             Glyph("studies",x+17,27,Muted);if(iw>36)Label("Indicators",x+34,26,Fg,13,true);
+            int mw=W-x-iw>252?101:34, left=W-132-mw;
+            bool miniOver=Target("mini",left,10,mw,34,"Always-on-top price   P     Double-click to restore");
+            Box(left,11,mw,32,6,miniOver?0x2B4265:Active);
+            Glyph("mini",left+17,27,Accent);
+            if(mw>34)Label("Price only",left+33,26,Accent,13,true);
             Button("focus",W-109,27,focusMode?"Exit focus mode   F":"Focus on chart   F",focusMode);
-            Button("side",W-69,27,"Watchlist   W",side>0);
+            Button("side",W-69,27,"Watchlist   W",side>0 || watchDrawer);
             Button("more",W-28,27,"Data and settings");
         }
         void Rail()
@@ -70,51 +75,6 @@ namespace Slate
             Button("hide",25,y+=step,"Show or hide drawings",hideMarks);
             if(y+step<B-52) Button("clear",25,y+step,"Remove this chart’s drawings");
             Button("help",25,B-25,"Controls and shortcuts   F1");
-        }
-        void Watch()
-        {
-            Rect(R,T,side,B-T,Chrome); Rect(R,T,1,B-T,Border);
-            int y=T+51;
-            Label("Watchlist",R+18,T+25,Fg,16,true);Button("add",W-25,T+25,"Add a symbol",false,"plus");
-            Rect(R+1,y-1,side,1,Border);
-            string last=null;
-            int groups=0;
-            foreach(var m in watch) {if(m.Category!=last){last=m.Category;groups++;}}
-            int h=Math.Max(39,Math.Min(53,(B-y-10-groups*28)/Math.Max(1,watch.Count)));
-            watchMax=Math.Max(0,watch.Count*h+groups*28+10-(B-y));
-            watchScroll=Math.Min(watchMax,Math.Max(0,watchScroll));
-            var old=g.Save();g.SetClip(new Rectangle(R,y,side,B-y));y-=watchScroll;
-            if(watch.Count==0) Label("Use + to add a symbol",R+18,y+33,Muted);
-            last=null;
-            foreach (Market m in watch)
-            {
-                if(last!=m.Category)
-                {
-                    last=m.Category;Label(last.ToUpperInvariant(),R+18,y+15,Dim,10,true); y+=28;
-                }
-                if(y+h>T+51 && y<B)
-                {
-                    int a=Math.Max(T+51,y),b=Math.Min(B,y+h),mid=y+h/2;
-                    bool hot=Target("pick:"+m.Code,R+4,a,side-8,b-a,m.Symbol+"   ·   "+m.Provider);
-                    bool selected=localFile==null && market.Code==m.Code;
-                    if(hot || selected) Box(R+8,y+1,side-16,h-2,6,selected?0x1C2A40:Hover);
-                    Badge(m,R+31,mid,13);
-                    if(h>=39)
-                    {
-                        Label(m.Ticker,R+55,mid-8,selected?Accent:Fg,13,true,0,side-88);
-                        Label(m.Label,R+55,mid+9,Muted,11,false,0,side-85);
-                    }
-                    if (hot) {Target("unpin:"+m.Code,W-39,a,31,b-a,"Remove from watchlist");Glyph("close",W-24,mid,Muted);}
-                    else if(selected)Dot(W-24,mid,3,Accent);
-                }
-                y+=h;
-            }
-            g.Restore(old);
-            if(watchMax>0)
-            {
-                int total=B-T-51, len=Math.Max(12,total*total/(total+watchMax));
-                Rect(W-4,T+51+watchScroll*(total-len)/watchMax,2,len,0x45546A);
-            }
         }
         void Footer()
         {
@@ -171,7 +131,7 @@ namespace Slate
 
         void CloseMenu()
         {
-            popup="";search.Visible=false;resultIndex=0;
+            popup="";search.Visible=false;resultIndex=0;menuGroup=null;addGroup=null;moveMarket=null;
             if(Visible) Focus(); Invalidate();
         }
         void ShowMenu(string id,int x,int y)
@@ -179,7 +139,7 @@ namespace Slate
             popup=id;anchor=new Point(x,y);search.Visible=false;resultIndex=0;pending=null;drag="";
             if(id=="search")
             {
-                search.Clear();search.Visible=true;search.Focus();
+                search.MaxLength=48;search.Clear();search.Visible=true;search.Focus();
             }
             Invalidate();
         }
@@ -201,7 +161,7 @@ namespace Slate
         {
             drawingPopup=true;hits.Clear();
             Target("dismiss",0,0,W,H);
-            if(popup=="search" || popup=="help")
+            if(popup=="search" || popup=="help" || popup=="group-edit" || popup=="group-delete")
             {
                 using(var dark=new SolidBrush(Color.FromArgb(131,4,7,12)))g.FillRectangle(dark,0,0,W,H);
             }
@@ -211,9 +171,9 @@ namespace Slate
             {
                 w=484;x=(W-w)/2;y=Math.Max(10,(H-365)/2);PanelBox(x,y,w,354);
                 Label("Chart controls",x+22,y+26,Fg,18,true);Button("dismiss",x+w-27,y+26,"Close",false,"close");
-                string[] a={"Find a symbol","Open CSV or TSV","Pan  /  zoom at cursor","Adjust  /  reset price scale","Trend line  /  level  /  measure","Finish line  /  cancel","Undo drawing","Chart type  /  indicators","Focus  /  watchlist","Reset chart  /  refresh data"};
-                string[] b={"Ctrl+K  or  /","Ctrl+O  or  drop a file","Drag  /  wheel","Drag axis  /  double-click","T  /  H  /  M","Click twice  /  Esc","Ctrl+Z","C  /  I","F  /  W","Home  /  F5"};
-                for(int i=0;i<a.Length;i++){Label(a[i],x+23,y+65+i*26,Fg);Label(b[i],x+w-23,y+65+i*26,Accent,13,true,1);}
+                string[] a={"Find a symbol","Open CSV or TSV","Pan  /  zoom at cursor","Adjust  /  reset price scale","Trend line  /  level  /  measure","Finish line  /  cancel","Undo drawing","Chart type  /  indicators","Focus  /  watchlist","Reset chart  /  refresh data","Floating price  /  return"};
+                string[] b={"Ctrl+K  or  /","Ctrl+O  or  drop a file","Drag  /  wheel","Drag axis  /  double-click","T  /  H  /  M","Click twice  /  Esc","Ctrl+Z","C  /  I","F  /  W","Home  /  F5","P  /  double-click"};
+                for(int i=0;i<a.Length;i++){Label(a[i],x+23,y+60+i*24,Fg);Label(b[i],x+w-23,y+60+i*24,Accent,13,true,1);}
                 Label("All times UTC. The newest candle may still be forming.",x+23,y+331,Muted,12);
             }
             else if(popup=="indicators")
@@ -247,6 +207,7 @@ namespace Slate
                 PanelBox(49,T+85,256,87);
                 Row("remove","Clear drawings","This chart",49,T+94,256);Row("dismiss","Cancel","Esc",49,T+128,256);
             }
+            else WatchPopup();
             drawingPopup=false;
         }
         void Results()
@@ -271,7 +232,7 @@ namespace Slate
             Results();
             int rows=Math.Max(3,Math.Min(9,(H-142)/44));
             int w=Math.Min(515,W-38),h=110+44*rows,x=(W-w)/2,y=Math.Max(12,(H-h)/3);
-            PanelBox(x,y,w,h);Label(addMode?"Add to watchlist":"Find a symbol",x+20,y+23,Fg,16,true);
+            PanelBox(x,y,w,h);Label(!addMode?"Find a symbol":addGroup==null?"Add to watchlist":"Add to "+addGroup.Name,x+20,y+23,Fg,16,true,0,w-75);
             Button("dismiss",x+w-24,y+23,"Close",false,"close");
             Glyph("search",x+28,y+59,Muted);
             search.SetBounds(Px(x+49),Px(y+47),Px(search.TextLength==0?w-236:w-72),Px(26));
@@ -286,7 +247,7 @@ namespace Slate
                 Badge(m,x+34,t+21,13);
                 Label(m.Ticker,x+58,t+20,Fg,13,true,0,106);
                 Label(m.Label,x+170,t+20,Muted,13,false,0,w-275);
-                Label(addMode && Pinned(m)?"Added":m.Provider,x+w-27,t+20,Accent,12,true,1);
+                Label(addMode && Pinned(m)?(addGroup!=null && addGroup!=GroupOf(m)?"Move here":"Added"):m.Provider,x+w-27,t+20,Accent,12,true,1);
             }
             if (options.Count==0)Label("Try a ticker such as MSFT, ^FTSE, GC=F or BTC-USD.",x+22,y+129,Muted);
             Label("↑ ↓   Browse      Enter   Select      Esc   Close",x+21,y+h-15,Muted,11);

@@ -2,8 +2,8 @@ from pathlib import Path
 from urllib.parse import urlparse,parse_qs,unquote
 import json,subprocess,os
 src=Path(__file__).resolve().parent
-path=src.parent/'bin'
-path.mkdir(exist_ok=True)
+path=src.parent/'bin'/'Tests'
+path.mkdir(parents=True,exist_ok=True)
 fixture=path/'responses'
 fixture.mkdir(exist_ok=True)
 def reply(k,tick,first,count,step):

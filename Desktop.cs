@@ -11,7 +11,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Slate")]
 [assembly: AssemblyProduct("Slate Charts")]
 [assembly: AssemblyDescription("Compact desktop market charts")]
-[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
 
 namespace Slate
 {
@@ -30,7 +30,6 @@ namespace Slate
     internal sealed partial class Desk : Form
     {
         [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr handle,int flag,ref int value,int size);
-        readonly List<Market> watch=new List<Market>();
         Market market=Market.Find("BTC-USD");
         List<Bar> bars=new List<Bar>();
         int frame=5, savedFrame=5;
@@ -61,8 +60,11 @@ namespace Slate
             } catch (Exception) {}
             Rectangle screen=Screen.FromControl(this).WorkingArea;
             MinimumSize=new Size(Math.Min(screen.Width,Px(640)),Math.Min(screen.Height,Px(420)));
-            StartPosition=FormStartPosition.CenterScreen;
+            // The handle already exists for DPI measurement, so centre the final outer size.
+            StartPosition=FormStartPosition.Manual;
             ClientSize=new Size(Math.Min(screen.Width-38,Px(1350)),Math.Min(screen.Height-78,Px(810)));
+            Location=new Point(screen.Left+Math.Max(0,(screen.Width-Width)/2),
+                screen.Top+Math.Max(0,(screen.Height-Height)/2));
             search.BorderStyle=BorderStyle.None; search.BackColor=C(MenuBg); search.ForeColor=C(Fg);
             search.Font=new Font("Segoe UI",16*dpi,FontStyle.Regular,GraphicsUnit.Pixel);
             search.Visible=false; search.MaxLength=48;
@@ -70,8 +72,9 @@ namespace Slate
             Controls.Add(search);
             tips.InitialDelay=450; tips.ReshowDelay=120; tips.AutoPopDelay=6000; tips.ShowAlways=true;
             AllowDrop=true;
-            DragEnter+=delegate(object o,DragEventArgs e){if(e.Data.GetDataPresent(DataFormats.FileDrop)) e.Effect=DragDropEffects.Copy;};
-            DragDrop+=delegate(object o,DragEventArgs e){string[] paths=e.Data.GetData(DataFormats.FileDrop) as string[]; if(paths!=null && paths.Length>0) OpenFile(paths[0]);};
+            DragEnter+=delegate(object o,DragEventArgs e){if(!priceMode && e.Data.GetDataPresent(DataFormats.FileDrop)) e.Effect=DragDropEffects.Copy;};
+            DragDrop+=delegate(object o,DragEventArgs e){string[] paths=e.Data.GetData(DataFormats.FileDrop) as string[]; if(!priceMode && paths!=null && paths.Length>0) OpenFile(paths[0]);};
+            watchPan.Tick+=delegate { AutoScrollWatch(); };
             ReadSettings();
             refresh.Tick+=delegate { Maintain(); };
             flush.Tick+=delegate { FlushStream(); };
@@ -104,7 +107,7 @@ namespace Slate
         {
             if (disposing && !IsDisposed)
             {
-                StopStream(); flush.Dispose(); refresh.Dispose(); tips.Dispose();
+                StopStream(); watchPan.Dispose(); flush.Dispose(); refresh.Dispose(); tips.Dispose();
                 foreach (var f in fonts.Values) f.Dispose();
                 foreach (var b in brushes.Values) b.Dispose();
                 format.Dispose();
@@ -114,12 +117,15 @@ namespace Slate
         void ReadSettings()
         {
             string tickers=Market.Defaults;
+            var groups=new List<string[]>();
             try
             {
                 if (File.Exists(settings))
                 foreach(string l in File.ReadAllLines(settings))
                 {
                     string[] a=l.Split('|'); if (a.Length<2) continue;
+                    ReadPriceSetting(a);
+                    if (a[0]=="group") groups.Add(a);
                     if (a[0]=="watch") tickers=a[1];
                     if (a[0]=="symbol") market=Market.Find(a[1])??market;
                     int x;
@@ -134,20 +140,18 @@ namespace Slate
                     if (a[0]=="draw" && marks.Count<300) ReadMark(a);
                 }
             } catch (Exception) {}
-            foreach (var t in tickers.Split(','))
-            {
-                Market m=Market.Find(t);
-                if (m!=null && watch.Count<40 && !Pinned(m)) watch.Add(m);
-            }
+            LoadWatch(tickers,groups);
         }
         void Save()
         {
+            string pendingFile=settings+"."+Guid.NewGuid().ToString("N")+".tmp";
             try
             {
                 Directory.CreateDirectory(Store.Folder);
-                using(var w=new StreamWriter(settings,false))
+                using(var w=new StreamWriter(pendingFile,false))
                 {
-                    w.WriteLine("watch|"+string.Join(",",watch.ConvertAll(m=>m.Code)));
+                    SaveWatch(w);
+                    WritePriceSetting(w);
                     w.WriteLine("symbol|"+market.Code); w.WriteLine("frame|"+savedFrame);
                     w.WriteLine("stream|"+(stream?"on":"off"));
                     string s="";
@@ -155,23 +159,15 @@ namespace Slate
                     w.WriteLine("flags|"+s);
                     foreach(var m in marks) if(!m.Key.StartsWith("file:")) w.WriteLine(m.Line());
                 }
-            } catch (Exception) {}
-        }
-        bool Pinned(Market m) {return watch.Exists(q=>q.Code==m.Code);}
-        void Pin(Market m)
-        {
-            if (Pinned(m)) watch.RemoveAll(t=>t.Code==m.Code);
-            else if (watch.Count<40)
-            {
-                int i=watch.FindLastIndex(q=>q.Category==m.Category);
-                watch.Insert(i<0?watch.Count:i+1,m);
-            }
-            else { MessageBox.Show(this,"The watchlist holds 40 instruments. Remove one to make room.","Slate");return;}
-            Save(); Invalidate();
+                // Leave the previous layout intact if a write is interrupted.
+                if(File.Exists(settings))File.Replace(pendingFile,settings,null);
+                else File.Move(pendingFile,settings);
+            } catch (Exception) { try {File.Delete(pendingFile);} catch (Exception) {} }
         }
         void Choose(Market m,int f)
         {
             CloseMenu(); ResetInteraction(); StopStream(); revision++; queued=false; localFile=null; problem="";
+            minutes4.Clear();
             market=m; frame=savedFrame=f; source=m.Provider;
             Text=m.Ticker+"   ·   "+Market.Frame(f)+"   —   Slate";
             DateTime dt;
@@ -191,7 +187,6 @@ namespace Slate
             int version=revision, n=Four?1:frame;
             Market instrument=market;
             string symbol=instrument.Symbol;
-            duringLoad.Clear();
             ThreadPool.QueueUserWorkItem(delegate
             {
                 string provider, error=null;
@@ -208,7 +203,6 @@ namespace Slate
                         if (error==null) InstallHistory(result);
                         else
                         {
-                            duringLoad.Clear();
                             if (!example && bars.Count>0 && !Recent) cached=true;
                             Invalidate();
                         }
@@ -272,6 +266,8 @@ namespace Slate
         }
         void Calculate()
         {
+            // Rebuild the studies once, when the full chart returns.
+            if(priceMode){Invalidate();return;}
             ema=showEma?Studies.Ema(bars,20):null; sma=showSma?Studies.Sma(bars,50):null;
             vwap=showVwap && frame<1440?Studies.Vwap(bars):null; rsi=showRsi?Studies.Rsi(bars,14):null;
             Invalidate();

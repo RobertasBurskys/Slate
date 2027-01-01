@@ -23,19 +23,17 @@ namespace Slate
         readonly CancellationTokenSource stop = new CancellationTokenSource();
         readonly string pair;
         readonly int interval;
-        readonly Action<Bar> publish;
+        readonly Action<Bar,long> publish;
         readonly Action<string> report;
-        readonly Action<long> activity;
         bool disposed;
 
-        internal KrakenLive(string symbol, int minutes, Action<Bar> onBar, Action<string> status, Action<long> activity = null)
+        internal KrakenLive(string symbol, int minutes, Action<Bar,long> onBar, Action<string> status)
         {
             pair = (symbol ?? "").Trim().ToUpperInvariant().Replace('-', '/');
             if (pair.StartsWith("XBT/", StringComparison.Ordinal)) pair = "BTC/" + pair.Substring(4);
             interval = minutes == 4 ? 1 : minutes;
             publish = onBar;
             report = status;
-            this.activity = activity;
             Task.Run((Func<Task>)Run);
         }
 
@@ -151,7 +149,7 @@ namespace Slate
                     if (!subscribed && kind == Kind.Subscribed)
                     {
                         subscribed = true;
-                        report("Streaming");
+                        report("Subscribed");
                     }
                     if (subscribed)
                     {
@@ -160,12 +158,11 @@ namespace Slate
                         {
                             // The v2 OHLC 'timestamp' field is a deprecated alias for the candle
                             // start, not the last trade. Never report it as a fresh trade time.
-                            if (kind == Kind.Update && activity != null && !stop.IsCancellationRequested)
-                                activity(eventTime > 0 ? eventTime : received);
+                            long stamp = kind == Kind.Update ? (eventTime > 0 ? eventTime : received) : 0;
                             foreach (Bar bar in rows)
                             {
                                 if (stop.IsCancellationRequested) return false;
-                                publish(bar);
+                                publish(bar, stamp);
                             }
                         }
                         if (pingDue.ElapsedMilliseconds >= 25000)
@@ -276,6 +273,15 @@ namespace Slate
 
         static long Seconds(string begin)
         {
+            // Kraken can send nanosecond precision. DateTime accepts seven fractional
+            // digits. Validate the extra digits before trimming and never round up.
+            if(begin!=null && begin.Length>28)
+            {
+                if(begin.Length>30 || begin[19]!='.' || begin[begin.Length-1]!='Z')return 0;
+                for(int i=27;i<begin.Length-1;i++)
+                    if(begin[i]<'0' || begin[i]>'9')return 0;
+                begin=begin.Substring(0,27)+"Z";
+            }
             DateTime utc;
             if (!DateTime.TryParseExact(begin, Formats, CultureInfo.InvariantCulture,
                 DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out utc)) return 0;

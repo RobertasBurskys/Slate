@@ -105,6 +105,14 @@ namespace Slate
                     case "focus":
                         for(int i=0;i<4;i++){g.DrawLine(p,-8,-3,-8,-8);g.DrawLine(p,-8,-8,-3,-8);g.RotateTransform(90);}break;
                     case "side":g.DrawRectangle(p,-8,-7,16,14);g.DrawLine(p,2,-7,2,7);break;
+                    case "mini":
+                        g.DrawRectangle(p,-8,-6,16,12);
+                        g.FillRectangle(Brush(col),-1,0,7,4);
+                        break;
+                    case "right":g.DrawLines(p,new[]{new Point(-2,-4),new Point(2,0),new Point(-2,4)});break;
+                    case "folder":
+                        g.DrawPolygon(p,new[]{new Point(-8,-6),new Point(-2,-6),new Point(0,-4),new Point(8,-4),new Point(8,6),new Point(-8,6)});
+                        g.DrawLine(p,0,-1,0,4);g.DrawLine(p,-2,1,2,1);break;
                     case "more":for(int i=-1;i<=1;i++) g.FillEllipse(Brush(col),6*i-1.6f,-1.6f,3.2f,3.2f);break;
                     case "cross":
                         for(int i=0;i<4;i++){g.DrawLine(p,0,-9,0,-3);g.RotateTransform(90);}Dot(0,0,1,col);break;
@@ -169,6 +177,7 @@ namespace Slate
             if(ClientSize.Width<=0 || ClientSize.Height<=0) return;
             g=e.Graphics; g.ScaleTransform(dpi,dpi);
             g.TextRenderingHint=TextRenderingHint.ClearTypeGridFit; g.SmoothingMode=SmoothingMode.AntiAlias;
+            if(priceMode){PaintPrice();g=null;return;}
             if (popup=="" && B>0 && e.ClipRectangle.Top>=Px(B) && W==(int)Math.Ceiling(ClientSize.Width/dpi) && H==(int)Math.Ceiling(ClientSize.Height/dpi))
             {
                 hits.RemoveAll(t=>t.Box.Top>=B);
@@ -176,15 +185,30 @@ namespace Slate
             }
             g.Clear(C(Bg));hits.Clear();
             W=(int)Math.Ceiling(ClientSize.Width/dpi); H=(int)Math.Ceiling(ClientSize.Height/dpi);
+            if(W>=890)watchDrawer=false;
             T=54;foot=36;L=focusMode?0:50;
             side=showWatch && !focusMode && W>=890 ? (W<1100?191:218) : 0;
             R=W-side; B=H-foot; XB=B-29;
             int axis=bars.Count==0?76:Math.Max(73,Measure(Num(bars[bars.Count-1].Close),12,true)+27);
-            P=R-axis; PB=XB-(showRsi && H>=495? Math.Min(135,H/6):0);
+            // At laptop scaling a normal window may have fewer than 495 logical pixels.
+            // Let the oscillator shrink first so price and volume remain readable.
+            int rsiHeight=Math.Min(135,Math.Max(52,Math.Min(H/6,H-326)));
+            P=R-axis; PB=XB-(showRsi?rsiHeight:0);
+            showedRecent=Recent;
             PaintChart();
             if(!focusMode) Rail();
             if(side>0) Watch();
             Toolbar(); Footer();
+            if(watchDrawer)
+            {
+                hits.RemoveAll(t=>t.Box.Top>=T && t.Box.Top<B);
+                Target("close-watch",0,T,W,B-T);
+                using(var shade=new SolidBrush(Color.FromArgb(85,4,7,12)))g.FillRectangle(shade,0,T,W,B-T);
+                side=212;R=W-side;
+                Target("noop",R,T,side,B-T);
+                Watch();
+                side=0;R=W;
+            }
             if(popup!="") DrawPopup();
             g=null;
         }
