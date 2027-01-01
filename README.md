@@ -2,6 +2,10 @@
 
 Slate is a Windows desktop app for tracking market prices. Open a candlestick chart, organise symbols into watchlist categories, or press **P** to keep just the price above other windows. Slate displays market data and cannot place orders.
 
+**[Download Slate 1.1.0 for Windows](https://github.com/RobertasBurskys/Slate/raw/refs/heads/windows-builds/Slate-1.1.0-Windows.zip)** · [Checksums](https://github.com/RobertasBurskys/Slate/blob/windows-builds/SHA256SUMS.txt) · [Source ZIP](https://github.com/RobertasBurskys/Slate/archive/refs/heads/main.zip)
+
+To run the prebuilt app, extract the Windows ZIP and double-click **Slate.exe**. The package includes the user guide. The executable is unsigned.
+
 ![Slate displaying the included historical Apple sample and a watchlist](docs/chart.png)
 
 ## Build on another Windows PC
@@ -21,7 +25,7 @@ Set-Location Slate
 .\bin\Slate.exe
 ```
 
-To update a clean clone, close Slate, run `git pull --ff-only`, then run `.\build.cmd` again. A running copy of Slate can lock the output file. Use [Releases](https://github.com/RobertasBurskys/Slate/releases) for versioned downloads.
+To update a clean clone, close Slate, run `git pull --ff-only`, then run `.\build.cmd` again. A running copy of Slate can lock the output file. The [windows-builds branch](https://github.com/RobertasBurskys/Slate/tree/windows-builds) keeps the portable package and checksums separate from the source.
 
 ## Use Slate
 
